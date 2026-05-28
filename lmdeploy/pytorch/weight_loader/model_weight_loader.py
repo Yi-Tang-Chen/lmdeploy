@@ -1,6 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 
 import json
+import os
 import os.path as osp
 
 import numpy as np
@@ -88,9 +89,25 @@ def _get_weight_path(model_path: str, weight_type: str):
     return weight_path, weight_name
 
 
-def _get_safetensors_weights_iterator(file: str, prefix: str):
+def _get_safetensors_open_device(device: torch.device = None):
+    """Resolve the optional safetensors target device.
+
+    Keep LMDeploy's original CPU-loading behavior by default.  On shared HPC
+    nodes with tight overcommit limits, setting this env var avoids large CPU
+    commit spikes while loading sharded safetensors checkpoints.
+    """
+    if os.getenv('LMDEPLOY_LOAD_SAFETENSORS_TO_DEVICE', '0') != '1' or device is None:
+        return None
+    device = torch.device(device)
+    if device.type == 'cuda' and device.index is None:
+        return f'cuda:{torch.cuda.current_device()}'
+    return str(device)
+
+
+def _get_safetensors_weights_iterator(file: str, prefix: str, device: torch.device = None):
     """Get safeternsors weights iterator."""
-    with safe_open(file, framework='pt') as f:
+    open_device = _get_safetensors_open_device(device)
+    with safe_open(file, framework='pt', device=open_device) as f:
         for name in f.keys():
             param = f.get_tensor(name)
             if prefix is not None:
@@ -136,10 +153,10 @@ class ModelWeightLoader:
             path, _ = _get_weight_path(model_path, weight_type)
             return (path, )
 
-    def _get_weights_iterator(self, path: str):
+    def _get_weights_iterator(self, path: str, device: torch.device = None):
         """Get weights iterator."""
         if self._weight_type == 'safetensors':
-            weights_iterator = _get_safetensors_weights_iterator(path, self._prefix)
+            weights_iterator = _get_safetensors_weights_iterator(path, self._prefix, device=device)
         else:
             weights_iterator = _get_pt_weights_iterator(path, self._prefix)
         return weights_iterator
@@ -180,7 +197,7 @@ class ModelWeightLoader:
         if _envs.random_load_weight:
             np.random.shuffle(paths)
         for path in tqdm(paths, desc='Loading weights from safetensors', disable=disable_tqdm):
-            weights_iterator = self._get_weights_iterator(path)
+            weights_iterator = self._get_weights_iterator(path, device=device)
             weights_iterator = self._rename_weights_iterator(weights_iterator, model)
             if len(dummy_prefix) > 0:
                 weights_iterator = self._skip_dummy_iterator(weights_iterator, dummy_prefix)

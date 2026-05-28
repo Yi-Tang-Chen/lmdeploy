@@ -283,6 +283,11 @@ MODULE_MAP.update({
     'SDARMoeForCausalLM': f'{LMDEPLOY_PYTORCH_MODEL_PATH}.sdar_moe.SDARMoeForCausalLM',
 })
 
+# LLaDA
+MODULE_MAP.update({
+    'LLaDAModelLM': f'{LMDEPLOY_PYTORCH_MODEL_PATH}.llada.LLaDAForCausalLM',
+})
+
 CUSTOM_MODULE_MAP = dict()
 
 # spec models

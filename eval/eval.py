@@ -86,14 +86,26 @@ def update_datasets(config, datasets):
     Returns:
         str: Updated configuration content
     """
+    datasets = list(datasets)
     if 'all' in datasets:
         # datasets part of the config file specifies all datasets, no need to update
         return config
 
     selected_datasets = []
+    expanded_datasets = []
+    for dataset in datasets:
+        if dataset == 'aime':
+            expanded_datasets.extend(['aime2024', 'aime2025'])
+        else:
+            expanded_datasets.append(dataset)
+    datasets = []
+    for dataset in expanded_datasets:
+        if dataset not in datasets:
+            datasets.append(dataset)
+
     if 'code' in datasets:
         selected_datasets.append('[LCBCodeGeneration_dataset]')
-        datasets.remove('code')
+        datasets = [dataset for dataset in datasets if dataset != 'code']
     for d in datasets:
         selected_datasets.append(f'{d}_datasets')
     selected_datasets = ' + '.join(selected_datasets)
@@ -141,6 +153,35 @@ def save_config(work_dir: str, config: str):
     print(f'Config written to {output_file}')
 
 
+def apply_runtime_overrides(config: str) -> str:
+    """Apply environment-driven scalar overrides before OpenCompass parses config."""
+    import re
+
+    env_to_name = {
+        'OPENCOMPASS_TARGET_TEMPERATURE': 'TARGET_TEMPERATURE',
+        'OPENCOMPASS_TARGET_MAX_OUT_LEN': 'TARGET_MAX_OUT_LEN',
+        'OPENCOMPASS_TARGET_QPS': 'TARGET_QPS',
+        'OPENCOMPASS_TARGET_BATCH_SIZE': 'TARGET_BATCH_SIZE',
+        'OPENCOMPASS_INFER_NUM_WORKER': 'INFER_NUM_WORKER',
+        'OPENCOMPASS_INFER_MAX_WORKERS': 'INFER_MAX_WORKERS',
+        'OPENCOMPASS_EVAL_MAX_WORKERS': 'EVAL_MAX_WORKERS',
+    }
+    for env_name, config_name in env_to_name.items():
+        value = os.environ.get(env_name)
+        if value is None or value == '':
+            continue
+        if config_name in {'TARGET_TEMPERATURE', 'TARGET_QPS'}:
+            literal = str(float(value))
+        else:
+            literal = str(int(value))
+        pattern = rf'^{config_name}\s*=\s*.+$'
+        replacement = f'{config_name} = {literal}'
+        config, n = re.subn(pattern, replacement, config, count=1, flags=re.MULTILINE)
+        if n == 0:
+            raise ValueError(f'Could not apply OpenCompass runtime override for {config_name}')
+    return config
+
+
 def perform_evaluation(config, api_server, judger_server, mode, work_dir, reuse):
     """Perform model evaluation by opencompass.
 
@@ -153,12 +194,20 @@ def perform_evaluation(config, api_server, judger_server, mode, work_dir, reuse)
             config will not be saved and execution will not be performed.
         reuse (str): Whether to reuse existing results
     """
-    if mode in ['infer', 'all', 'config']:
+    if mode in ['infer', 'all', 'config'] and api_server:
         served_model_name = get_model_name_from_server(api_server, 'api')
         config = config.replace("SERVED_MODEL_PATH = ''", f"SERVED_MODEL_PATH = '{served_model_name}'")
-    if mode in ['eval', 'all', 'config']:
+    elif mode in ['infer', 'all']:
+        raise ValueError('api-server is required when mode is infer or all')
+    require_judger = os.environ.get('OPENCOMPASS_REQUIRE_JUDGER', '1').strip().lower() not in {
+        '0', 'false', 'no', 'off'
+    }
+    if mode in ['eval', 'all', 'config'] and judger_server:
         judger_model_name = get_model_name_from_server(judger_server, 'judger')
         config = config.replace("JUDGER_MODEL_PATH = ''", f"JUDGER_MODEL_PATH = '{judger_model_name}'")
+    elif mode in ['eval', 'all'] and require_judger:
+        raise ValueError('judger-server is required when mode is eval or all')
+    config = apply_runtime_overrides(config)
 
     # write updated config to work_dir
     if work_dir:
@@ -173,12 +222,15 @@ def perform_evaluation(config, api_server, judger_server, mode, work_dir, reuse)
     cmd = ['opencompass', f'{work_dir}/config.py', '-m', mode, '-w', work_dir]
     if reuse:
         # reuse previous outputs & results. If reuse is a string, it indicates a specific timestamp.
-        try:
-            datetime.strptime(reuse, '%Y%m%d_%H%M%S')
+        if reuse == 'latest':
             cmd.extend(['-r', str(reuse)])
-        except ValueError as e:
-            print(e)
-            raise ValueError(f'Invalid reuse timestamp format: {reuse}. Expected format: YYYYMMDD_HHMMSS') from e
+        else:
+            try:
+                datetime.strptime(reuse, '%Y%m%d_%H%M%S')
+                cmd.extend(['-r', str(reuse)])
+            except ValueError as e:
+                print(e)
+                raise ValueError(f'Invalid reuse timestamp format: {reuse}. Expected format: YYYYMMDD_HHMMSS') from e
     try:
         print(f'Executing command: {" ".join(cmd)}')
         # result = subprocess.run(cmd, text=True, check=True)
@@ -197,7 +249,20 @@ def main():
     parser.add_argument('task_name', type=str, help='The name of an evaluation task')
     parser.add_argument('-a', '--api-server', type=str, default='', help='API server address for inference')
     parser.add_argument('-j', '--judger-server', type=str, default='', help='Judger server address for evaluation')
-    dataset_choices = ['aime2025', 'gpqa', 'ifeval', 'code', 'mmlu_pro', 'hle', 'all']
+    dataset_choices = [
+        'aime',
+        'aime2024',
+        'aime2025',
+        'gpqa',
+        'gpqa_llada',
+        'humaneval',
+        'mbpp',
+        'ifeval',
+        'code',
+        'mmlu_pro',
+        'hle',
+        'all',
+    ]
     parser.add_argument('-d',
                         '--datasets',
                         nargs='+',

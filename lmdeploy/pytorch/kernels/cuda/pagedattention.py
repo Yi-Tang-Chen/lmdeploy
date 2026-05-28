@@ -653,6 +653,7 @@ def _get_split_k(device_idx: int, head_grid: int, batch_size: int, num_warps: in
     cta_per_device = num_sm * cta_per_sm
 
     SPLIT_K = triton.cdiv(cta_per_device // head_grid, triton.next_power_of_2(batch_size))
+    SPLIT_K = max(SPLIT_K, 1)
     SPLIT_K = 1 << (SPLIT_K.bit_length() - 1)
     max_split = 1 << (num_sm.bit_length() - 1)
     SPLIT_K = max(min(SPLIT_K, max_split), 4)
