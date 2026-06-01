@@ -179,6 +179,23 @@ def apply_runtime_overrides(config: str) -> str:
         config, n = re.subn(pattern, replacement, config, count=1, flags=re.MULTILINE)
         if n == 0:
             raise ValueError(f'Could not apply OpenCompass runtime override for {config_name}')
+
+    test_range = os.environ.get('OPENCOMPASS_TEST_RANGE', '').strip()
+    max_samples = os.environ.get('OPENCOMPASS_MAX_SAMPLES', '').strip()
+    if test_range and max_samples:
+        raise ValueError('Set only one of OPENCOMPASS_TEST_RANGE or OPENCOMPASS_MAX_SAMPLES')
+    if max_samples:
+        sample_count = int(max_samples)
+        if sample_count <= 0:
+            raise ValueError('OPENCOMPASS_MAX_SAMPLES must be positive')
+        test_range = f'[:{sample_count}]'
+    if test_range:
+        config += (
+            '\n\n# Runtime dataset range override from lmdeploy/eval/eval.py\n'
+            f'_runtime_test_range = {test_range!r}\n'
+            'for _runtime_dataset in datasets:\n'
+            "    _runtime_dataset.setdefault('reader_cfg', {})['test_range'] = _runtime_test_range\n"
+        )
     return config
 
 
